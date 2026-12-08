@@ -37,13 +37,12 @@
 **需要用户做的（我方做不了）：**
 
 1. **新建一个 GitHub 仓库**（建议名 `folia-ios`，归属账号 Haotische），把本目录内容放进去。必须新建：GitHub Actions 的 macOS runner 只能在某个仓库里跑；也不建议塞进 folia-major 仓库，会污染那个 fork、增加以后同步上游的冲突。仓库设为**公开**的话 macOS 构建分钟免费；私有仓库的 macOS 分钟按 10 倍计费、免费额度很快用完。
-2. **给新仓库配一个 Secret `FOLIA_MAJOR_TOKEN`**：workflow 要跨仓库拉取 `Haotische/folia-major` 源码，默认的 `GITHUB_TOKEN` 只能读本仓库。用细粒度 PAT（只给 folia-major 的 Contents 只读权限）即可。PAT 在用户自己的 GitHub 设置里生成、直接填进新仓库的 Secrets，**不要发到聊天里**。
-3. 在新仓库的 Actions 页手动触发一次 `Build unsigned IPA`，把第一次的报错发回来，我方按报错修 workflow。
+2. 在新仓库的 Actions 页手动触发一次 `Build unsigned IPA`，把第一次的报错发回来，我方按报错修 workflow。（不需要再配任何 Secret：`folia-major` 是公开仓库，默认的 `GITHUB_TOKEN` 就能跨仓库拉取。）
 
 **我方能做、但还没做的（后续步骤）：**
 
-4. **QQ 登录的跨域问题（重要，大概率是真坑）**：App 里页面源是 `https://localhost`，向 `folia-major.haotische.workers.dev/api/qq` 发请求属于跨域。已核查 major 的 Worker：只有 `lyric-proxy` 路由带 CORS 头，**`/api/qq` 和 AI 生成主题的路由都没有 CORS 头**，WKWebView 很可能直接拦掉。需要在 major 的 Worker 给这些路由补 `Access-Control-Allow-Origin` 等响应头（小改动，在 major 仓库里做，不在本脚手架范围）。没补之前，IPA 可能能装、能开，但 QQ 登录/AI 主题用不了。
-5. 把 sonnet 的 `FOLIA_BUILD_TARGET=capacitor` 构建开关移植进 folia-major 的 `vite.config.ts`（见上文），替代 prepare-dist 的后处理兜底。
+3. **QQ 登录的跨域问题（已修好，待推送）**：App 里页面源是 `https://localhost`，向 `folia-major.haotische.workers.dev/api/qq` 发请求属于跨域。已在 major 的 Worker 给全部 `/api/*` 路由补了 CORS 头（`worker/cors.ts`，已自检通过、待独立审查），随今晚的推送一起上线。没推之前，IPA 可能能装、能开，但 QQ 登录/AI 主题用不了。
+4. 把 sonnet 的 `FOLIA_BUILD_TARGET=capacitor` 构建开关移植进 folia-major 的 `vite.config.ts`（见上文），替代 prepare-dist 的后处理兜底。
 
 ## 前面的改进如何同步进 IPA
 
