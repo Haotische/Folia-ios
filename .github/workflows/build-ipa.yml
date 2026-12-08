@@ -1,0 +1,127 @@
+# Build an unsigned Folia .ipa on a GitHub-hosted macOS runner.
+#
+# Flow: check out folia-major (the user's fork, which carries the latest web
+# improvements) -> build its web dist with ABSOLUTE API base URLs pointing at
+# the already-deployed Cloudflare Worker -> copy the dist into this shell ->
+# Capacitor sync -> xcodebuild without code signing -> zip Payload into an
+# unsigned .ipa artifact for SideStore sideloading.
+#
+# No extra token is needed: folia-major is a public repo, so the default
+# GITHUB_TOKEN can check it out cross-repo.
+#
+# NOTE: this workflow has never been run end-to-end (no macOS locally).
+# Expect the first run to need small fixes (Xcode version, Capacitor CLI
+# prompts, icon generation). See README.md, "未验证项".
+
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      folia_major_ref:
+        description: 'folia-major ref to build (branch, tag or SHA)'
+        required: false
+        default: 'main'
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  # The deployed PWA backend (Cloudflare Worker). Inside the app the origin is
+  # https://localhost, so relative paths like /api/qq would NOT reach it; the
+  # web build for iOS must bake in these absolute URLs.
+  FOLIA_WEB_ORIGIN: 'https://folia-major.haotische.workers.dev'
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out this shell repo
+        uses: actions/checkout@v4
+        with:
+          path: shell
+
+      - name: Check out folia-major
+        uses: actions/checkout@v4
+        with:
+          repository: Haotische/folia-major
+          ref: ${{ inputs.folia_major_ref || 'main' }}
+          path: folia-major
+
+      - name: Set up Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Build folia-major web dist
+        working-directory: folia-major
+        env:
+          # Absolute API bases for the in-app build (see env note above).
+          VITE_QQ_API_BASE: '${{ env.FOLIA_WEB_ORIGIN }}/api/qq'
+          VITE_NETEASE_API_BASE: ''
+          VITE_KUGOU_API_BASE: ''
+        run: |
+          npm ci
+          # vite build only: the full `npm run build` also compiles the
+          # Vercel API bundle, which the app does not ship.
+          # FOLIA_BUILD_TARGET is honoured once the capacitor build switch is
+          # ported from folia-sonnet into folia-major; until then
+          # scripts/prepare-dist.mjs patches the output (stopgap).
+          FOLIA_BUILD_TARGET=capacitor npx vite build
+
+      - name: Prepare shell dist from folia-major build
+        working-directory: shell
+        run: node scripts/prepare-dist.mjs ../folia-major/dist ./dist
+
+      - name: Install shell dependencies and add the iOS platform
+        working-directory: shell
+        run: |
+          npm ci
+          # The generated ios/ project is intentionally not committed; the
+          # runner creates it fresh from the pinned Capacitor version.
+          if [ ! -d ios ]; then npx cap add ios; fi
+
+      - name: Generate iOS app icons from folia-major's icon
+        working-directory: shell
+        continue-on-error: true
+        run: |
+          mkdir -p assets
+          cp ../folia-major/build/icon.png assets/icon.png
+          npx capacitor-assets generate --ios
+
+      - name: Sync web build into the iOS project
+        working-directory: shell
+        run: npx cap sync ios
+
+      - name: Build the app without code signing
+        working-directory: shell
+        run: |
+          xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package the unsigned .ipa
+        working-directory: shell
+        run: |
+          APP_PATH="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -n 1)"
+          test -n "$APP_PATH"
+          rm -rf Payload Folia-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry Folia-unsigned.ipa Payload
+
+      - name: Upload the .ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Folia-unsigned-ipa
+          path: shell/Folia-unsigned.ipa
+          if-no-files-found: error
